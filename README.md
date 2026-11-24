@@ -27,12 +27,18 @@ poke [flags] -- <command> [args...]
 
 ```bash
 job_id=$(poke jobs start -- npm run dev)
+poke jobs list
+poke jobs logs "$job_id"
 poke jobs stop "$job_id"
 ```
 
-`start` runs the command with the caller's working directory and environment and prints a job ID. The daemon starts on demand and the job survives the CLI invocation. Keep the ID: job listing and output capture are not available yet. Managed jobs have no interactive input, and their stdout and stderr are discarded.
+`start` runs the command with the caller's working directory and environment and prints a job ID. The daemon starts on demand and the job survives the CLI invocation. Managed jobs have no interactive input.
 
-`stop` only acts on jobs started by Poke in the current Git worktree (or the current directory outside Git). It tries TERM first, then escalates after five seconds if needed. It reports when it cannot confirm termination. Programs that leave the job's process group are not covered, and a daemon crash can leave jobs running outside Poke's control.
+`list`, `logs`, and `stop` only see jobs from the current Git worktree (or the current directory outside Git). `list` shows job IDs, group state, and the original command's exit code or signal once the group is gone. `logs` writes a snapshot of the last 256 KiB of combined stdout and stderr, with a truncation notice on stderr if earlier output was discarded.
+
+`stop` tries TERM first, then escalates after five seconds if needed. It reports when it cannot confirm termination. Programs that leave the job's process group are not covered, and a daemon crash can leave jobs running outside Poke's control.
+
+The daemon keeps the latest 32 completed jobs across all projects, plus all active jobs, in memory. With no active jobs, it exits after ten minutes of inactivity and history is lost. Without a daemon, `list` prints nothing and `logs` and `stop` report that the job is unavailable. These commands never start the daemon. After upgrading, use the previous Poke binary to stop any jobs still managed by an incompatible daemon; Poke won't replace it.
 
 For agent permissions, approve stopping separately from starting: `start` executes a command, while `stop` takes a Poke job ID, not a PID.
 

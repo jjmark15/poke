@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -18,12 +19,12 @@ func runJobs(binary, runtimeDir string, args []string, stdout, stderr io.Writer)
 	if len(args) == 1 {
 		switch args[0] {
 		case "__watch":
-			if err := runJobWatcher(binary, os.Stdin, stdout); err != nil {
+			if err := runJobWatcher(binary, os.Stdin, stdout, inheritedJobOutput()); err != nil {
 				return fail(err)
 			}
 			return 0
 		case "__keep":
-			if err := runJobKeeper(os.Stdin, stdout); err != nil {
+			if err := runJobKeeper(os.Stdin, stdout, inheritedJobOutput()); err != nil {
 				return fail(err)
 			}
 			return 0
@@ -42,10 +43,12 @@ func runJobs(binary, runtimeDir string, args []string, stdout, stderr io.Writer)
 	switch {
 	case len(args) >= 3 && args[0] == "start" && args[1] == "--":
 		req.Op = "start"
-	case len(args) == 2 && args[0] == "stop":
-		req.Op, req.ID = "stop", args[1]
+	case len(args) == 2 && (args[0] == "stop" || args[0] == "logs"):
+		req.Op, req.ID = args[0], args[1]
+	case len(args) == 1 && args[0] == "list":
+		req.Op = "list"
 	default:
-		fmt.Fprintln(stderr, "usage: poke jobs start -- <command> [args...] | poke jobs stop <id>")
+		fmt.Fprintln(stderr, "usage: poke jobs start -- <command> [args...] | poke jobs stop <id> | poke jobs list | poke jobs logs <id>")
 		return 2
 	}
 	dir, err := os.Getwd()
@@ -71,8 +74,38 @@ func runJobs(binary, runtimeDir string, args []string, stdout, stderr io.Writer)
 	if err != nil {
 		return fail(err)
 	}
-	if req.Op == "start" {
+	switch req.Op {
+	case "start":
 		fmt.Fprintln(stdout, reply.ID)
+	case "list":
+		if len(reply.Jobs) == 0 {
+			return 0
+		}
+		if _, err := fmt.Fprintf(stdout, "%-32s  %-11s  %s\n", "ID", "STATE", "EXIT"); err != nil {
+			return fail(err)
+		}
+		for _, job := range reply.Jobs {
+			exit := "-"
+			if job.Exit != nil {
+				exit = job.Exit.Signal
+				if exit == "" {
+					exit = strconv.Itoa(job.Exit.Code)
+				}
+			}
+			if _, err := fmt.Fprintf(stdout, "%-32s  %-11s  %s\n", job.ID, job.State, exit); err != nil {
+				return fail(err)
+			}
+		}
+	case "logs":
+		if reply.Logs == nil {
+			return fail(errors.New("missing job logs reply"))
+		}
+		if reply.Logs.Truncated {
+			fmt.Fprintln(stderr, "poke jobs: output truncated; showing the last 256 KiB")
+		}
+		if _, err := stdout.Write(reply.Logs.Output); err != nil {
+			return fail(err)
+		}
 	}
 	return 0
 }

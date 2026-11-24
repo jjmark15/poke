@@ -18,6 +18,29 @@ func TestLaunchManagedJobStartFailure(t *testing.T) {
 	}
 }
 
+func TestLaunchManagedJobReportsSignalAndFinalOutput(t *testing.T) {
+	job, err := launchManagedJob(os.Args[0], jobLaunch{
+		Path: "/bin/sh", Args: []string{"-c", `test ! -e /dev/fd/3 || exit 99; trap 'printf stopped >&2; kill -KILL $$' TERM; printf ready; while :; do :; done`},
+		Dir: t.TempDir(), Env: os.Environ(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = job.stop() })
+	waitUntil(t, 3*time.Second, func() bool {
+		return string(job.output.tail.snapshot().Output) == "ready"
+	})
+	if err := job.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if job.exit == nil || job.exit.Code != -1 || job.exit.Signal != syscall.SIGKILL.String() {
+		t.Fatalf("exit status = %#v", job.exit)
+	}
+	if got := string(job.output.tail.snapshot().Output); got != "readystopped" {
+		t.Fatalf("captured %q", got)
+	}
+}
+
 func TestStopJobGroupDoesNotConfirmUnreapedGroup(t *testing.T) {
 	cmd := exec.Command("/bin/sleep", "10")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

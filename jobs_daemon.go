@@ -11,14 +11,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 )
 
 const (
-	jobVersion = 1
-	jobRPCWait = 15 * time.Second
+	jobVersion      = 2
+	jobRPCWait      = 15 * time.Second
+	jobHistoryLimit = 32
 )
 
 var jobDaemonIdle = 10 * time.Minute
@@ -33,22 +36,32 @@ type jobRequest struct {
 
 type jobReply struct {
 	Version int
-	ID      string `json:",omitempty"`
-	Error   string `json:",omitempty"`
+	ID      string       `json:",omitempty"`
+	Error   string       `json:",omitempty"`
+	Jobs    []jobSummary `json:",omitempty"`
+	Logs    *jobLogs     `json:",omitempty"`
+}
+
+type jobSummary struct {
+	ID    string
+	State string
+	Exit  *jobExit `json:",omitempty"`
 }
 
 type daemonJob struct {
-	project string
-	job     *managedJob
+	project   string
+	job       *managedJob
+	completed bool
 }
 
 type jobDaemon struct {
-	binary   string
-	mu       sync.Mutex
-	jobs     map[string]daemonJob
-	active   int
-	requests int
-	last     time.Time
+	binary    string
+	mu        sync.Mutex
+	jobs      map[string]*daemonJob
+	completed []string
+	active    int
+	requests  int
+	last      time.Time
 }
 
 func defaultJobRuntimeDir() string {
@@ -74,10 +87,15 @@ func jobRuntimeDir(dir string, create bool) error {
 
 func callJobDaemon(binary, dir string, req jobRequest) (jobReply, error) {
 	start := req.Op == "start"
-	missing := errors.New("job unavailable: daemon is not running")
+	missing := func() (jobReply, error) {
+		if req.Op == "list" {
+			return jobReply{Version: jobVersion}, nil
+		}
+		return jobReply{}, errors.New("job unavailable: daemon is not running")
+	}
 	if err := jobRuntimeDir(dir, start); err != nil {
 		if !start && errors.Is(err, os.ErrNotExist) {
-			return jobReply{}, missing
+			return missing()
 		}
 		return jobReply{}, err
 	}
@@ -86,7 +104,7 @@ func callJobDaemon(binary, dir string, req jobRequest) (jobReply, error) {
 	conn, err := connect()
 	if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
 		if !start {
-			return jobReply{}, missing
+			return missing()
 		}
 		cmd := exec.Command(binary, "jobs", "__daemon", dir)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -120,7 +138,10 @@ func callJobDaemon(binary, dir string, req jobRequest) (jobReply, error) {
 		if start {
 			return jobReply{}, fmt.Errorf("read launch reply; outcome unknown: %w", err)
 		}
-		return jobReply{}, fmt.Errorf("read stop reply; termination not confirmed: %w", err)
+		if req.Op == "stop" {
+			return jobReply{}, fmt.Errorf("read stop reply; termination not confirmed: %w", err)
+		}
+		return jobReply{}, fmt.Errorf("read %s reply: %w", req.Op, err)
 	}
 	if reply.Version != jobVersion {
 		return jobReply{}, errors.New("incompatible job daemon; live daemon was not replaced")
@@ -163,7 +184,7 @@ func serveJobDaemon(binary, dir string, idle time.Duration) error {
 		return err
 	}
 	defer listener.Close()
-	d := &jobDaemon{binary: binary, jobs: make(map[string]daemonJob), last: time.Now()}
+	d := &jobDaemon{binary: binary, jobs: make(map[string]*daemonJob), last: time.Now()}
 	for {
 		_ = listener.SetDeadline(time.Now().Add(min(idle, 100*time.Millisecond)))
 		conn, err := listener.AcceptUnix()
@@ -226,30 +247,66 @@ func (d *jobDaemon) handle(req jobRequest) jobReply {
 		if err != nil {
 			return fail(err)
 		}
+		entry := &daemonJob{project: req.Project, job: job}
 		d.mu.Lock()
-		d.jobs[name] = daemonJob{project: req.Project, job: job}
+		d.jobs[name] = entry
 		d.active++
 		d.mu.Unlock()
 		go func() {
 			<-job.done
-			d.mu.Lock()
-			d.active--
-			d.last = time.Now()
-			d.mu.Unlock()
+			d.complete(name, entry)
 		}()
 		reply.ID = name
-	case "stop":
+	case "list":
+		d.mu.Lock()
+		for id, entry := range d.jobs {
+			if entry.project != req.Project {
+				continue
+			}
+			summary := jobSummary{ID: id, State: "running"}
+			if entry.completed {
+				summary.State, summary.Exit = "exited", entry.job.exit
+				if entry.job.exitErr != nil {
+					summary.State = "unconfirmed"
+				}
+			}
+			reply.Jobs = append(reply.Jobs, summary)
+		}
+		d.mu.Unlock()
+		slices.SortFunc(reply.Jobs, func(a, b jobSummary) int { return strings.Compare(a.ID, b.ID) })
+	case "stop", "logs":
 		d.mu.Lock()
 		entry, ok := d.jobs[req.ID]
 		d.mu.Unlock()
 		if !ok || entry.project != req.Project {
 			return fail(errors.New("job not found"))
 		}
-		if err := entry.job.stop(); err != nil {
+		if req.Op == "logs" {
+			logs := entry.job.output.tail.snapshot()
+			reply.Logs = &logs
+		} else if err := entry.job.stop(); err != nil {
 			return fail(err)
+		} else {
+			d.complete(req.ID, entry)
 		}
 	default:
 		return fail(errors.New("unknown job operation"))
 	}
 	return reply
+}
+
+func (d *jobDaemon) complete(id string, entry *daemonJob) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if entry.completed {
+		return
+	}
+	entry.completed = true
+	d.active--
+	d.last = time.Now()
+	d.completed = append(d.completed, id)
+	if len(d.completed) > jobHistoryLimit {
+		delete(d.jobs, d.completed[0])
+		d.completed = slices.Delete(d.completed, 0, 1)
+	}
 }

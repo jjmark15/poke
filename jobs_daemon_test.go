@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net"
@@ -72,12 +73,18 @@ func TestJobDaemonStartStopAndIdle(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join(cwd, "ready"))
 		return err == nil && string(data) == "from-client\n"
 	})
+	if fields := strings.Fields(requireJobCLI(t, dir, cwd, "list")); len(fields) != 6 || fields[3] != id || fields[4] != "running" || fields[5] != "-" {
+		t.Fatalf("running job list = %q", fields)
+	}
 	if out, err := jobCLI(dir, other, "stop", id).CombinedOutput(); err == nil || !strings.Contains(string(out), "not found") {
 		t.Fatalf("stop from another project: %v\n%s", err, out)
 	}
 	time.Sleep(time.Second)
 	started := time.Now()
 	requireJobCLI(t, dir, cwd, "stop", id)
+	if fields := strings.Fields(requireJobCLI(t, dir, cwd, "list")); len(fields) != 6 || fields[3] != id || fields[4] != "exited" || fields[5] != "0" {
+		t.Fatalf("leader exit status after stopping descendants = %q", fields)
+	}
 	if time.Since(started) < jobTermWait {
 		t.Fatal("stop did not wait for graceful shutdown before escalating")
 	}
@@ -85,6 +92,84 @@ func TestJobDaemonStartStopAndIdle(t *testing.T) {
 	cleanup = false
 	waitUntil(t, 4*time.Second, func() bool {
 		_, err := os.Stat(socket)
+		return errors.Is(err, os.ErrNotExist)
+	})
+}
+
+func TestJobDaemonLogsAndHistory(t *testing.T) {
+	dir, cwd, other := testRuntimeDir(t), t.TempDir(), t.TempDir()
+	active := requireJobCLI(t, dir, cwd, "start", "--", "/bin/sh", "-c", `printf 'out:'; printf 'err' >&2; exec /bin/sleep 60`)
+	t.Cleanup(func() {
+		_, _ = jobCLI(dir, cwd, "stop", active).CombinedOutput()
+	})
+	waitUntil(t, 3*time.Second, func() bool {
+		return requireJobCLI(t, dir, cwd, "logs", active) == "out:err"
+	})
+	if got := requireJobCLI(t, dir, other, "list"); got != "" {
+		t.Fatalf("other project list = %q", got)
+	}
+	if out, err := jobCLI(dir, other, "logs", active).CombinedOutput(); err == nil || !strings.Contains(string(out), "not found") {
+		t.Fatalf("other project logs = %q, %v", out, err)
+	}
+
+	cmd := jobCLI(dir, other, "start", "--", "/bin/sh", "-c",
+		`dd if=/dev/zero bs=1024 count=257 2>/dev/null; printf '\377%s\n' "$JOB_TEST_VALUE" >&2; printf '%s\n' "$PWD"; exit 23`)
+	cmd.Env = append(cmd.Environ(), "JOB_TEST_VALUE=second-client")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("start noisy job: %v\n%s", err, out)
+	}
+	noisy := strings.TrimSpace(string(out))
+	waitUntil(t, 3*time.Second, func() bool {
+		fields := strings.Fields(requireJobCLI(t, dir, other, "list"))
+		return len(fields) == 6 && fields[3] == noisy && fields[4] == "exited" && fields[5] == "23"
+	})
+	var stderr bytes.Buffer
+	cmd = jobCLI(dir, other, "logs", noisy)
+	cmd.Stderr = &stderr
+	out, err = cmd.Output()
+	suffix := []byte("\xffsecond-client\n" + other + "\n")
+	if err != nil || len(out) != jobLogLimit || !bytes.HasSuffix(out, suffix) ||
+		bytes.Count(out[:len(out)-len(suffix)], []byte{0}) != len(out)-len(suffix) ||
+		!strings.Contains(stderr.String(), "truncated") {
+		t.Fatalf("truncated logs: %v, length %d, stderr %q", err, len(out), &stderr)
+	}
+
+	newest := ""
+	for n := 0; n < jobHistoryLimit; n++ {
+		newest = requireJobCLI(t, dir, cwd, "start", "--", "/bin/sh", "-c", "printf retained")
+		req := jobRequest{Op: "list"}
+		req.Project, err = jobProject(cwd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 3*time.Second, func() bool {
+			reply, err := callJobDaemon(os.Args[0], dir, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, job := range reply.Jobs {
+				if job.ID == newest {
+					return job.State == "exited"
+				}
+			}
+			return false
+		})
+	}
+	for _, op := range []string{"stop", "logs"} {
+		if out, err := jobCLI(dir, other, op, noisy).CombinedOutput(); err == nil || !strings.Contains(string(out), "not found") {
+			t.Fatalf("%s evicted job = %q, %v", op, out, err)
+		}
+	}
+	if got := requireJobCLI(t, dir, cwd, "logs", newest); got != "retained" {
+		t.Fatalf("newest logs = %q", got)
+	}
+	if list := requireJobCLI(t, dir, cwd, "list"); strings.Count(list, "\n") != jobHistoryLimit+1 || !strings.Contains(list, active) {
+		t.Fatalf("list should show one active and %d completed jobs:\n%s", jobHistoryLimit, list)
+	}
+	requireJobCLI(t, dir, cwd, "stop", active)
+	waitUntil(t, 4*time.Second, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "jobs.sock"))
 		return errors.Is(err, os.ErrNotExist)
 	})
 }
