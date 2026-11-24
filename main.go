@@ -15,6 +15,14 @@ func main() {
 }
 
 func run(args []string) int {
+	if len(args) > 0 && args[0] == "jobs" {
+		binary, err := os.Executable()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "poke: %v\n", err)
+			return 1
+		}
+		return runJobs(binary, defaultJobRuntimeDir(), args[1:], os.Stdout, os.Stderr)
+	}
 	cfg, err := parseArgs(args)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "poke: %v\n", err)

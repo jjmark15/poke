@@ -9,6 +9,17 @@ import (
 	"time"
 )
 
+func TestRunJobsDispatch(t *testing.T) {
+	code := run([]string{"jobs", "unknown"})
+	if code != 2 {
+		t.Fatalf("run(jobs unknown) = %d, want 2", code)
+	}
+	cfg, err := parseArgs([]string{"--", "jobs", "child-argument"})
+	if err != nil || len(cfg.command) != 2 || cfg.command[0] != "jobs" {
+		t.Fatalf("foreground escape = %#v, %v", cfg.command, err)
+	}
+}
+
 func TestRun(t *testing.T) {
 	tests := []struct {
 		name string

@@ -12,6 +12,25 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) >= 3 && os.Args[1] == "poke-test-jobs-cli" {
+		os.Exit(runJobs(os.Args[0], os.Args[2], os.Args[3:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) >= 3 && os.Args[1] == "jobs" {
+		dir := defaultJobRuntimeDir()
+		if len(os.Args) == 4 && os.Args[2] == "__daemon" {
+			dir = os.Args[3]
+		}
+		jobDaemonIdle = 900 * time.Millisecond
+		os.Exit(runJobs(os.Args[0], dir, os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) == 3 {
+		switch os.Args[1] {
+		case "poke-test-group-watcher":
+			os.Exit(runGroupFixture(runGroupWatcherFixture, os.Args[2]))
+		case "poke-test-group-keeper":
+			os.Exit(runGroupFixture(runGroupKeeperFixture, os.Args[2]))
+		}
+	}
 	// Build helper binaries used by supervisor tests.
 	if err := buildTestHelpers(); err != nil {
 		panic(err)
