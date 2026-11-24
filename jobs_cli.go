@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -39,6 +40,23 @@ func runJobs(binary, runtimeDir string, args []string, stdout, stderr io.Writer)
 		}
 		return 0
 	}
+	if len(args) > 0 && args[0] == "mcp" {
+		workdir, allowStart, err := parseJobsMCPArgs(args[1:])
+		if err != nil {
+			if !errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintf(stderr, "poke jobs mcp: %v\n", err)
+			}
+			fmt.Fprintln(stderr, "usage: poke jobs mcp --workdir <absolute-path> [--allow-start]")
+			if errors.Is(err, flag.ErrHelp) {
+				return 0
+			}
+			return 2
+		}
+		if err := runJobsMCP(binary, runtimeDir, workdir, allowStart); err != nil {
+			return fail(err)
+		}
+		return 0
+	}
 	var req jobRequest
 	switch {
 	case len(args) >= 3 && args[0] == "start" && args[1] == "--":
@@ -48,7 +66,7 @@ func runJobs(binary, runtimeDir string, args []string, stdout, stderr io.Writer)
 	case len(args) == 1 && args[0] == "list":
 		req.Op = "list"
 	default:
-		fmt.Fprintln(stderr, "usage: poke jobs start -- <command> [args...] | poke jobs stop <id> | poke jobs list | poke jobs logs <id>")
+		fmt.Fprintln(stderr, "usage: poke jobs start -- <command> [args...] | poke jobs stop <id> | poke jobs list | poke jobs logs <id> | poke jobs mcp --workdir <absolute-path> [--allow-start]")
 		return 2
 	}
 	dir, err := os.Getwd()
@@ -60,15 +78,10 @@ func runJobs(binary, runtimeDir string, args []string, stdout, stderr io.Writer)
 		return fail(err)
 	}
 	if req.Op == "start" {
-		path, err := exec.LookPath(args[2])
+		req.Launch, err = resolveJobLaunch(dir, os.Environ(), args[2], args[3:])
 		if err != nil {
 			return fail(err)
 		}
-		path, err = filepath.Abs(path)
-		if err != nil {
-			return fail(err)
-		}
-		req.Launch = &jobLaunch{Path: path, Args: args[3:], Dir: dir, Env: os.Environ()}
 	}
 	reply, err := callJobDaemon(binary, runtimeDir, req)
 	if err != nil {
@@ -108,6 +121,18 @@ func runJobs(binary, runtimeDir string, args []string, stdout, stderr io.Writer)
 		}
 	}
 	return 0
+}
+
+func resolveJobLaunch(dir string, env []string, command string, args []string) (*jobLaunch, error) {
+	path, err := exec.LookPath(command)
+	if err != nil {
+		return nil, err
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	return &jobLaunch{Path: path, Args: args, Dir: dir, Env: env}, nil
 }
 
 func jobProject(dir string) (string, error) {

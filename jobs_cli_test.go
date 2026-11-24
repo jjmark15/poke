@@ -19,6 +19,20 @@ func TestRunJobsRequiresStartSeparator(t *testing.T) {
 	}
 }
 
+func TestRunJobsMCPRequiresAbsoluteWorkdir(t *testing.T) {
+	for _, args := range [][]string{
+		{"mcp"},
+		{"mcp", "--workdir", "relative/path"},
+		{"mcp", "--workdir", t.TempDir(), "unexpected"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := runJobs(os.Args[0], testRuntimeDir(t), args, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage: poke jobs mcp") {
+			t.Fatalf("jobs %v: exit %d, stdout %q, stderr %q", args, code, &stdout, &stderr)
+		}
+	}
+}
+
 func TestRunJobsInspectionDoesNotStartDaemon(t *testing.T) {
 	dir := filepath.Join(testRuntimeDir(t), "missing")
 	cwd := t.TempDir()

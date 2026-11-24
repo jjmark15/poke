@@ -42,6 +42,27 @@ The daemon keeps the latest 32 completed jobs across all projects, plus all acti
 
 For agent permissions, approve stopping separately from starting: `start` executes a command, while `stop` takes a Poke job ID, not a PID.
 
+## Local MCP
+
+Run `poke jobs mcp --workdir /absolute/path/to/project` as a local stdio MCP server. For clients that use `mcpServers` configuration:
+
+```json
+{
+  "mcpServers": {
+    "poke-jobs": {
+      "command": "/absolute/path/to/poke",
+      "args": ["jobs", "mcp", "--workdir", "/absolute/path/to/project"]
+    }
+  }
+}
+```
+
+The default tools are `list_jobs`, `read_job_logs`, and `stop_job`. They use the same daemon and project scope as the CLI, so the server can manage jobs you start separately with `poke jobs start`. Neither connecting nor using these tools starts the daemon. `read_job_logs` reports whether the output was truncated and returns it as UTF-8 text or base64 if it isn't valid UTF-8.
+
+Append `--allow-start` to the server arguments to expose `start_job` (`command` plus optional `args`). It executes directly, without an implicit shell, in the configured directory with the MCP server's environment, including any credentials it inherits. Calls can't override the directory or environment. Jobs survive MCP disconnect.
+
+Keep the default configuration when the client approves an entire server at once. Enable `--allow-start` only when you want the client to execute commands and can approve launches separately from stops.
+
 ## Foreground notes
 
 - Direct exec only (no shell). For pipes/`&&`, wrap: `poke -- sh -c 'go build -o /tmp/app && /tmp/app'`
