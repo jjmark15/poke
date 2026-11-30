@@ -6,3 +6,6 @@ fmt:
 
 fix:
     jj fix
+
+build:
+    go build -o ./build/poke
