@@ -19,17 +19,13 @@ func TestRunJobsRequiresStartSeparator(t *testing.T) {
 	}
 }
 
-func TestRunJobsMCPRequiresAbsoluteWorkdir(t *testing.T) {
-	for _, args := range [][]string{
-		{"mcp"},
-		{"mcp", "--workdir", "relative/path"},
-		{"mcp", "--workdir", t.TempDir(), "unexpected"},
-	} {
-		var stdout, stderr bytes.Buffer
-		code := runJobs(os.Args[0], testRuntimeDir(t), args, &stdout, &stderr)
-		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "usage: poke jobs mcp") {
-			t.Fatalf("jobs %v: exit %d, stdout %q, stderr %q", args, code, &stdout, &stderr)
-		}
+func TestRunJobsRejectsRemovedMCPCommand(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	args := []string{"mcp", "--workdir", t.TempDir(), "--allow-start"}
+	code := runJobs(os.Args[0], testRuntimeDir(t), args, &stdout, &stderr)
+	const usage = "usage: poke jobs start -- <command> [args...] | poke jobs stop <id> | poke jobs list | poke jobs logs <id>\n"
+	if code != 2 || stdout.Len() != 0 || stderr.String() != usage {
+		t.Fatalf("jobs %v: exit %d, stdout %q, stderr %q", args, code, &stdout, &stderr)
 	}
 }
 

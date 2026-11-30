@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -40,23 +39,6 @@ func runJobs(binary, runtimeDir string, args []string, stdout, stderr io.Writer)
 		}
 		return 0
 	}
-	if len(args) > 0 && args[0] == "mcp" {
-		workdir, allowStart, err := parseJobsMCPArgs(args[1:])
-		if err != nil {
-			if !errors.Is(err, flag.ErrHelp) {
-				fmt.Fprintf(stderr, "poke jobs mcp: %v\n", err)
-			}
-			fmt.Fprintln(stderr, "usage: poke jobs mcp --workdir <absolute-path> [--allow-start]")
-			if errors.Is(err, flag.ErrHelp) {
-				return 0
-			}
-			return 2
-		}
-		if err := runJobsMCP(binary, runtimeDir, workdir, allowStart); err != nil {
-			return fail(err)
-		}
-		return 0
-	}
 	var req jobRequest
 	switch {
 	case len(args) >= 3 && args[0] == "start" && args[1] == "--":
@@ -66,7 +48,7 @@ func runJobs(binary, runtimeDir string, args []string, stdout, stderr io.Writer)
 	case len(args) == 1 && args[0] == "list":
 		req.Op = "list"
 	default:
-		fmt.Fprintln(stderr, "usage: poke jobs start -- <command> [args...] | poke jobs stop <id> | poke jobs list | poke jobs logs <id> | poke jobs mcp --workdir <absolute-path> [--allow-start]")
+		fmt.Fprintln(stderr, "usage: poke jobs start -- <command> [args...] | poke jobs stop <id> | poke jobs list | poke jobs logs <id>")
 		return 2
 	}
 	dir, err := os.Getwd()
